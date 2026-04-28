@@ -3,6 +3,7 @@
 // Plugin registration, tray, hotkey, and full setup is in Task 10.
 // This stub exists only to verify the project compiles.
 mod settings;
+mod db;
 
 fn main() {
     tauri::Builder::default()
