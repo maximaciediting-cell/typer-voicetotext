@@ -8,6 +8,7 @@ mod keychain;
 mod audio;
 mod ai_edit;
 mod injection;
+mod transcription;
 
 fn main() {
     tauri::Builder::default()
