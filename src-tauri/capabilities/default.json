@@ -11,6 +11,8 @@
     "store:allow-load",
     "store:allow-set",
     "store:allow-get",
-    "store:allow-save"
+    "store:allow-save",
+    "store:allow-delete",
+    "store:allow-keys"
   ]
 }
