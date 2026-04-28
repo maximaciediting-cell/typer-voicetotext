@@ -17,6 +17,6 @@ pub fn get_groq_key() -> Option<String> {
 
 pub fn delete_groq_key() -> anyhow::Result<()> {
     let entry = Entry::new(SERVICE, "groq_api_key")?;
-    let _ = entry.delete_credential().or_else(|_| entry.delete_password());
+    entry.delete_password()?;
     Ok(())
 }

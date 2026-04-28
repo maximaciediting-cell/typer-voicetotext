@@ -6,6 +6,8 @@ mod settings;
 mod db;
 mod keychain;
 mod audio;
+mod ai_edit;
+mod injection;
 
 fn main() {
     tauri::Builder::default()
