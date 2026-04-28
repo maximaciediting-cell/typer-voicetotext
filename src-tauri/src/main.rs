@@ -4,6 +4,8 @@
 // This stub exists only to verify the project compiles.
 mod settings;
 mod db;
+mod keychain;
+mod audio;
 
 fn main() {
     tauri::Builder::default()
