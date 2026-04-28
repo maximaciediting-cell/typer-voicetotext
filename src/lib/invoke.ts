@@ -20,3 +20,5 @@ export const downloadWhisperModel = (model: WhisperModel) =>
 
 export const getOllamaModels = () => invoke<string[]>("get_ollama_models");
 export const checkOllamaAvailable = () => invoke<boolean>("check_ollama_available");
+export const pullOllamaModel = (model: string) => invoke<void>("pull_ollama_model", { model });
+export const updateHotkey = (hotkey: string) => invoke<void>("update_hotkey", { hotkey });

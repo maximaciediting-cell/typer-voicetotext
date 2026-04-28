@@ -41,6 +41,8 @@ async fn main() {
             commands::download_whisper_model,
             commands::get_ollama_models,
             commands::check_ollama_available,
+            commands::pull_ollama_model,
+            commands::update_hotkey,
         ])
         .setup(|app| {
             #[cfg(target_os = "macos")]

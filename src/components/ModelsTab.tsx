@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import {
   checkOllamaAvailable, downloadWhisperModel,
-  getInstalledWhisperModels, getOllamaModels, getSettings, updateSettings,
+  getInstalledWhisperModels, getOllamaModels, getSettings, updateSettings, pullOllamaModel,
 } from "../lib/invoke";
 import { WHISPER_MODELS } from "../lib/types";
 import type { WhisperModel } from "../lib/types";
@@ -13,6 +13,8 @@ export default function ModelsTab() {
   const [ollamaOk, setOllamaOk]         = useState(false);
   const [downloading, setDownloading]   = useState<Record<string, number>>({});
   const [activeModel, setActiveModel]   = useState<WhisperModel>("base");
+  const [pullInput, setPullInput]       = useState("llama3.2");
+  const [pulling, setPulling]           = useState<Record<string, { percent: number; status: string }>>({});
 
   useEffect(() => {
     getInstalledWhisperModels().then(setInstalled);
@@ -27,7 +29,17 @@ export default function ModelsTab() {
       setDownloading((d) => { const next = { ...d }; delete next[e.payload]; return next; });
       getInstalledWhisperModels().then(setInstalled);
     });
-    return () => { unsub.then((f) => f()); unsubDone.then((f) => f()); };
+    const unsubPull = listen<{ model: string; percent: number; status: string }>("ollama-pull-progress", (e) => {
+      setPulling((p) => ({ ...p, [e.payload.model]: { percent: e.payload.percent, status: e.payload.status } }));
+    });
+    const unsubPullDone = listen<string>("ollama-pull-done", (e) => {
+      setPulling((p) => { const next = { ...p }; delete next[e.payload]; return next; });
+      getOllamaModels().then(setOllamaModels).catch(() => {});
+    });
+    return () => {
+      unsub.then((f) => f()); unsubDone.then((f) => f());
+      unsubPull.then((f) => f()); unsubPullDone.then((f) => f());
+    };
   }, []);
 
   const handleDownload = async (model: WhisperModel) => {
@@ -84,18 +96,48 @@ export default function ModelsTab() {
         <h2>Ollama Models</h2>
         {!ollamaOk && (
           <p style={{ color: "#cc4400" }}>
-            Ollama is not running. Install from <strong>ollama.com</strong> and run{" "}
-            <code>ollama serve</code>.
+            Ollama is not running. Install from <strong>ollama.com</strong> and run <code>ollama serve</code>.
           </p>
         )}
-        {ollamaOk && ollamaModels.length === 0 && (
-          <p style={{ color: "#666" }}>
-            No models installed. Run <code>ollama pull llama3.2</code> in your terminal.
-          </p>
+        {ollamaOk && (
+          <>
+            <div style={{ display: "flex", gap: 8, marginBottom: 16 }}>
+              <input
+                value={pullInput}
+                onChange={(e) => setPullInput(e.target.value)}
+                onKeyDown={(e) => e.key === "Enter" && pullInput.trim() && pullOllamaModel(pullInput.trim())}
+                placeholder="Model name (e.g. llama3.2)"
+                style={{ flex: 1, padding: "8px 12px", borderRadius: 6, border: "1px solid #ddd", fontSize: 14 }}
+              />
+              <button
+                onClick={() => pullInput.trim() && pullOllamaModel(pullInput.trim())}
+                disabled={!!pulling[pullInput.trim()]}
+                style={btnStyle("primary")}
+              >
+                Pull
+              </button>
+            </div>
+
+            {Object.entries(pulling).map(([model, info]) => (
+              <div key={model} style={{ marginBottom: 12, padding: "10px 14px", background: "#f0f4ff", borderRadius: 8 }}>
+                <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 4 }}>
+                  <span style={{ fontWeight: 600 }}>{model}</span>
+                  <span style={{ fontSize: 12, color: "#888" }}>{info.status}</span>
+                </div>
+                <div style={{ height: 4, background: "#ddd", borderRadius: 2 }}>
+                  <div style={{ height: "100%", width: `${info.percent}%`, background: "#4f46e5", borderRadius: 2, transition: "width 0.3s" }} />
+                </div>
+              </div>
+            ))}
+
+            {ollamaModels.length === 0 && Object.keys(pulling).length === 0 && (
+              <p style={{ color: "#666", margin: 0 }}>No models installed yet. Pull one above.</p>
+            )}
+            {ollamaModels.map((m) => (
+              <div key={m} style={{ padding: "8px 0", borderBottom: "1px solid #f0f0f0" }}>{m}</div>
+            ))}
+          </>
         )}
-        {ollamaModels.map((m) => (
-          <div key={m} style={{ padding: "8px 0", borderBottom: "1px solid #f0f0f0" }}>{m}</div>
-        ))}
       </section>
     </div>
   );

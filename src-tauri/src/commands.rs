@@ -7,7 +7,8 @@ use crate::{
     state::AppState,
     transcription::{groq::GroqTranscriber, local::LocalTranscriber},
 };
-use tauri::{Emitter, State};
+use tauri::{Emitter, Manager, State};
+use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 
 // ── Recording ────────────────────────────────────────────────────────────────
 
@@ -202,4 +203,114 @@ pub async fn get_ollama_models() -> Result<Vec<String>, String> {
 #[tauri::command]
 pub async fn check_ollama_available() -> bool {
     ai_edit::is_available().await
+}
+
+// ── Ollama pull ───────────────────────────────────────────────────────────────
+
+#[tauri::command]
+pub async fn pull_ollama_model(model: String, app: tauri::AppHandle) -> Result<(), String> {
+    let client = reqwest::Client::new();
+    let mut response = client
+        .post("http://localhost:11434/api/pull")
+        .json(&serde_json::json!({ "name": model, "stream": true }))
+        .send()
+        .await
+        .map_err(|_| "Ollama is not running".to_string())?;
+
+    let mut buf = String::new();
+    while let Some(chunk) = response.chunk().await.map_err(|e| e.to_string())? {
+        buf.push_str(&String::from_utf8_lossy(&chunk));
+        // process complete lines
+        while let Some(pos) = buf.find('\n') {
+            let line = buf[..pos].trim().to_string();
+            buf = buf[pos + 1..].to_string();
+            if line.is_empty() { continue; }
+            if let Ok(val) = serde_json::from_str::<serde_json::Value>(&line) {
+                let status = val["status"].as_str().unwrap_or("").to_string();
+                let completed = val["completed"].as_u64().unwrap_or(0);
+                let total = val["total"].as_u64().unwrap_or(0);
+                let pct = if total > 0 { completed * 100 / total } else { 0 };
+                let _ = app.emit("ollama-pull-progress", serde_json::json!({
+                    "model": model,
+                    "status": status,
+                    "percent": pct,
+                }));
+            }
+        }
+    }
+    let _ = app.emit("ollama-pull-done", &model);
+    Ok(())
+}
+
+// ── Hotkey update ─────────────────────────────────────────────────────────────
+
+fn parse_shortcut(s: &str) -> Option<Shortcut> {
+    let lower = s.to_lowercase();
+    let parts: Vec<&str> = lower.split('+').collect();
+    let key_str = parts.last()?;
+    let mod_strs = &parts[..parts.len() - 1];
+
+    let mut mods = Modifiers::empty();
+    for m in mod_strs {
+        match *m {
+            "ctrl" | "control" => mods |= Modifiers::CONTROL,
+            "shift" => mods |= Modifiers::SHIFT,
+            "alt" => mods |= Modifiers::ALT,
+            "meta" | "cmd" | "command" | "super" => mods |= Modifiers::META,
+            _ => return None,
+        }
+    }
+
+    let code = match *key_str {
+        "space" => Code::Space, "enter" => Code::Enter, "backspace" => Code::Backspace,
+        "tab" => Code::Tab, "escape" | "esc" => Code::Escape, "delete" => Code::Delete,
+        "f1" => Code::F1, "f2" => Code::F2, "f3" => Code::F3, "f4" => Code::F4,
+        "f5" => Code::F5, "f6" => Code::F6, "f7" => Code::F7, "f8" => Code::F8,
+        "f9" => Code::F9, "f10" => Code::F10, "f11" => Code::F11, "f12" => Code::F12,
+        "a" => Code::KeyA, "b" => Code::KeyB, "c" => Code::KeyC, "d" => Code::KeyD,
+        "e" => Code::KeyE, "f" => Code::KeyF, "g" => Code::KeyG, "h" => Code::KeyH,
+        "i" => Code::KeyI, "j" => Code::KeyJ, "k" => Code::KeyK, "l" => Code::KeyL,
+        "m" => Code::KeyM, "n" => Code::KeyN, "o" => Code::KeyO, "p" => Code::KeyP,
+        "q" => Code::KeyQ, "r" => Code::KeyR, "s" => Code::KeyS, "t" => Code::KeyT,
+        "u" => Code::KeyU, "v" => Code::KeyV, "w" => Code::KeyW, "x" => Code::KeyX,
+        "y" => Code::KeyY, "z" => Code::KeyZ,
+        "0" => Code::Digit0, "1" => Code::Digit1, "2" => Code::Digit2,
+        "3" => Code::Digit3, "4" => Code::Digit4, "5" => Code::Digit5,
+        "6" => Code::Digit6, "7" => Code::Digit7, "8" => Code::Digit8,
+        "9" => Code::Digit9,
+        _ => return None,
+    };
+
+    Some(Shortcut::new(if mods.is_empty() { None } else { Some(mods) }, code))
+}
+
+#[tauri::command]
+pub fn update_hotkey(hotkey: String, app: tauri::AppHandle, state: State<AppState>) -> Result<(), String> {
+    let shortcut = parse_shortcut(&hotkey)
+        .ok_or_else(|| format!("Invalid hotkey: {hotkey}"))?;
+
+    app.global_shortcut().unregister_all().map_err(|e| e.to_string())?;
+
+    let app_clone = app.clone();
+    app.global_shortcut()
+        .on_shortcut(shortcut, move |_app, _shortcut, event| {
+            let overlay = app_clone.get_webview_window("overlay");
+            match event.state {
+                ShortcutState::Pressed => {
+                    if let Some(w) = &overlay {
+                        let _ = w.show();
+                        let _ = w.set_always_on_top(true);
+                    }
+                    let _ = app_clone.emit("hotkey-pressed", ());
+                }
+                ShortcutState::Released => {
+                    let _ = app_clone.emit("hotkey-released", ());
+                }
+            }
+        })
+        .map_err(|e| e.to_string())?;
+
+    let mut cfg = state.settings.lock().unwrap();
+    cfg.hotkey = hotkey;
+    settings::save(&cfg).map_err(|e| e.to_string())
 }
