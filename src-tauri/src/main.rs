@@ -9,6 +9,8 @@ mod audio;
 mod ai_edit;
 mod injection;
 mod transcription;
+mod state;
+mod commands;
 
 fn main() {
     tauri::Builder::default()
