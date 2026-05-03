@@ -1,25 +1,20 @@
 import { useEffect, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import {
-  checkOllamaAvailable, downloadWhisperModel,
-  getInstalledWhisperModels, getOllamaModels, getSettings, updateSettings, pullOllamaModel,
+  downloadWhisperModel, getInstalledWhisperModels,
+  getSettings, updateSettings,
 } from "../lib/invoke";
 import { WHISPER_MODELS } from "../lib/types";
 import type { WhisperModel } from "../lib/types";
+import { PageTitle, Section, SmallButton } from "./ui";
 
 export default function ModelsTab() {
-  const [installed, setInstalled]       = useState<string[]>([]);
-  const [ollamaModels, setOllamaModels] = useState<string[]>([]);
-  const [ollamaOk, setOllamaOk]         = useState(false);
-  const [downloading, setDownloading]   = useState<Record<string, number>>({});
-  const [activeModel, setActiveModel]   = useState<WhisperModel>("base");
-  const [pullInput, setPullInput]       = useState("llama3.2");
-  const [pulling, setPulling]           = useState<Record<string, { percent: number; status: string }>>({});
+  const [installed, setInstalled]     = useState<string[]>([]);
+  const [downloading, setDownloading] = useState<Record<string, number>>({});
+  const [activeModel, setActiveModel] = useState<WhisperModel>("base");
 
   useEffect(() => {
     getInstalledWhisperModels().then(setInstalled);
-    checkOllamaAvailable().then(setOllamaOk);
-    getOllamaModels().then(setOllamaModels).catch(() => {});
     getSettings().then((s) => setActiveModel(s.whisper_model));
 
     const unsub = listen<{ model: string; percent: number }>("model-download-progress", (e) => {
@@ -29,22 +24,8 @@ export default function ModelsTab() {
       setDownloading((d) => { const next = { ...d }; delete next[e.payload]; return next; });
       getInstalledWhisperModels().then(setInstalled);
     });
-    const unsubPull = listen<{ model: string; percent: number; status: string }>("ollama-pull-progress", (e) => {
-      setPulling((p) => ({ ...p, [e.payload.model]: { percent: e.payload.percent, status: e.payload.status } }));
-    });
-    const unsubPullDone = listen<string>("ollama-pull-done", (e) => {
-      setPulling((p) => { const next = { ...p }; delete next[e.payload]; return next; });
-      getOllamaModels().then(setOllamaModels).catch(() => {});
-    });
-    return () => {
-      unsub.then((f) => f()); unsubDone.then((f) => f());
-      unsubPull.then((f) => f()); unsubPullDone.then((f) => f());
-    };
+    return () => { unsub.then((f) => f()); unsubDone.then((f) => f()); };
   }, []);
-
-  const handleDownload = async (model: WhisperModel) => {
-    await downloadWhisperModel(model);
-  };
 
   const handleSetActive = async (model: WhisperModel) => {
     const s = await getSettings();
@@ -53,100 +34,68 @@ export default function ModelsTab() {
   };
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 32 }}>
-      <section>
-        <h2 style={{ marginTop: 0 }}>Whisper Models</h2>
-        <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-          {WHISPER_MODELS.map(({ value, label, size }) => {
-            const filename = `ggml-${value}.bin`;
-            const isInstalled = installed.includes(filename);
-            const pct = downloading[filename];
-            const isActive = activeModel === value;
-            return (
-              <div key={value} style={{
-                display: "flex", alignItems: "center", gap: 12,
-                padding: "12px 16px", borderRadius: 8, border: "1px solid #e0e0e0",
-                background: isActive ? "#f0f4ff" : "#fff",
-              }}>
-                <div style={{ flex: 1 }}>
-                  <div style={{ fontWeight: 600 }}>
-                    {label} <span style={{ color: "#888", fontWeight: 400 }}>— {size}</span>
-                  </div>
-                  {pct !== undefined && (
-                    <div style={{ marginTop: 6, height: 4, background: "#eee", borderRadius: 2 }}>
-                      <div style={{ height: "100%", width: `${pct}%`, background: "#4f46e5", borderRadius: 2 }} />
-                    </div>
+    <div style={{ maxWidth: 500 }}>
+      <PageTitle>Models</PageTitle>
+
+      <Section title="Whisper — Local Transcription">
+        {WHISPER_MODELS.map(({ value, label, size }, idx) => {
+          const filename = `ggml-${value}.bin`;
+          const isInstalled = installed.includes(filename);
+          const pct = downloading[filename];
+          const isActive = activeModel === value;
+          const isLast = idx === WHISPER_MODELS.length - 1;
+
+          return (
+            <div
+              key={value}
+              style={{
+                display: "flex", alignItems: "center",
+                padding: "0 16px", minHeight: 50, gap: 12,
+                borderBottom: isLast ? "none" : "1px solid rgba(0,0,0,0.06)",
+                background: isActive ? "rgba(0,113,227,0.03)" : "transparent",
+              }}
+            >
+              <div style={{ flex: 1 }}>
+                <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: pct !== undefined ? 6 : 0 }}>
+                  <span style={{ fontSize: 13, color: "#1d1d1f" }}>{label}</span>
+                  <span style={{ fontSize: 11, color: "#8e8e93" }}>{size}</span>
+                  {isActive && (
+                    <span style={{
+                      fontSize: 10, fontWeight: 600, color: "#0071e3",
+                      background: "rgba(0,113,227,0.1)",
+                      padding: "1px 6px", borderRadius: 4,
+                      textTransform: "uppercase", letterSpacing: "0.04em",
+                    }}>
+                      Active
+                    </span>
                   )}
                 </div>
-                {isInstalled && !isActive && (
-                  <button onClick={() => handleSetActive(value)} style={btnStyle("outline")}>Use</button>
+                {pct !== undefined && (
+                  <div style={{ height: 3, background: "rgba(0,0,0,0.08)", borderRadius: 2 }}>
+                    <div style={{
+                      height: "100%", width: `${pct}%`,
+                      background: "#0071e3", borderRadius: 2,
+                      transition: "width 0.2s ease",
+                    }} />
+                  </div>
                 )}
-                {isActive && <span style={{ color: "#4f46e5", fontWeight: 600, fontSize: 12 }}>Active</span>}
+              </div>
+
+              <div style={{ flexShrink: 0 }}>
+                {pct !== undefined && (
+                  <span style={{ fontSize: 11, color: "#8e8e93" }}>{pct}%</span>
+                )}
+                {isInstalled && !isActive && pct === undefined && (
+                  <SmallButton variant="ghost" onClick={() => handleSetActive(value)}>Use</SmallButton>
+                )}
                 {!isInstalled && pct === undefined && (
-                  <button onClick={() => handleDownload(value)} style={btnStyle("primary")}>Download</button>
+                  <SmallButton onClick={() => downloadWhisperModel(value)}>Download</SmallButton>
                 )}
-                {pct !== undefined && <span style={{ fontSize: 12, color: "#888" }}>{pct}%</span>}
               </div>
-            );
-          })}
-        </div>
-      </section>
-
-      <section>
-        <h2>Ollama Models</h2>
-        {!ollamaOk && (
-          <p style={{ color: "#cc4400" }}>
-            Ollama is not running. Install from <strong>ollama.com</strong> and run <code>ollama serve</code>.
-          </p>
-        )}
-        {ollamaOk && (
-          <>
-            <div style={{ display: "flex", gap: 8, marginBottom: 16 }}>
-              <input
-                value={pullInput}
-                onChange={(e) => setPullInput(e.target.value)}
-                onKeyDown={(e) => e.key === "Enter" && pullInput.trim() && pullOllamaModel(pullInput.trim())}
-                placeholder="Model name (e.g. llama3.2)"
-                style={{ flex: 1, padding: "8px 12px", borderRadius: 6, border: "1px solid #ddd", fontSize: 14 }}
-              />
-              <button
-                onClick={() => pullInput.trim() && pullOllamaModel(pullInput.trim())}
-                disabled={!!pulling[pullInput.trim()]}
-                style={btnStyle("primary")}
-              >
-                Pull
-              </button>
             </div>
-
-            {Object.entries(pulling).map(([model, info]) => (
-              <div key={model} style={{ marginBottom: 12, padding: "10px 14px", background: "#f0f4ff", borderRadius: 8 }}>
-                <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 4 }}>
-                  <span style={{ fontWeight: 600 }}>{model}</span>
-                  <span style={{ fontSize: 12, color: "#888" }}>{info.status}</span>
-                </div>
-                <div style={{ height: 4, background: "#ddd", borderRadius: 2 }}>
-                  <div style={{ height: "100%", width: `${info.percent}%`, background: "#4f46e5", borderRadius: 2, transition: "width 0.3s" }} />
-                </div>
-              </div>
-            ))}
-
-            {ollamaModels.length === 0 && Object.keys(pulling).length === 0 && (
-              <p style={{ color: "#666", margin: 0 }}>No models installed yet. Pull one above.</p>
-            )}
-            {ollamaModels.map((m) => (
-              <div key={m} style={{ padding: "8px 0", borderBottom: "1px solid #f0f0f0" }}>{m}</div>
-            ))}
-          </>
-        )}
-      </section>
+          );
+        })}
+      </Section>
     </div>
   );
 }
-
-const btnStyle = (variant: "primary" | "outline"): React.CSSProperties => ({
-  padding: "6px 14px", borderRadius: 6, cursor: "pointer", fontSize: 13,
-  border: variant === "primary" ? "none" : "1px solid #4f46e5",
-  background: variant === "primary" ? "#4f46e5" : "transparent",
-  color: variant === "primary" ? "#fff" : "#4f46e5",
-  fontWeight: 600,
-});

@@ -1,7 +1,6 @@
 use anyhow::Result;
 use enigo::{Direction, Enigo, Key, Keyboard, Settings};
 
-/// Returns the name of the currently focused macOS app (e.g. "Slack")
 pub fn get_focused_app() -> Option<String> {
     let output = std::process::Command::new("osascript")
         .arg("-e")
@@ -12,12 +11,19 @@ pub fn get_focused_app() -> Option<String> {
     if name.is_empty() { None } else { Some(name) }
 }
 
-fn activate_app(app_name: &str) -> Result<()> {
-    std::process::Command::new("osascript")
-        .arg("-e")
-        .arg(format!("tell application \"{app_name}\" to activate"))
-        .output()?;
-    Ok(())
+// Returns whether the app has Accessibility permission (required for keystroke injection).
+pub fn is_accessibility_trusted() -> bool {
+    #[link(name = "ApplicationServices", kind = "framework")]
+    extern "C" {
+        fn AXIsProcessTrusted() -> bool;
+    }
+    unsafe { AXIsProcessTrusted() }
+}
+
+pub fn open_accessibility_settings() {
+    let _ = std::process::Command::new("open")
+        .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
+        .spawn();
 }
 
 pub fn inject(text: &str, target_app: Option<&str>) -> Result<()> {
@@ -27,7 +33,10 @@ pub fn inject(text: &str, target_app: Option<&str>) -> Result<()> {
     std::thread::sleep(std::time::Duration::from_millis(80));
 
     if let Some(app) = target_app {
-        activate_app(app)?;
+        std::process::Command::new("osascript")
+            .arg("-e")
+            .arg(format!("tell application \"{app}\" to activate"))
+            .output()?;
         std::thread::sleep(std::time::Duration::from_millis(150));
     }
 

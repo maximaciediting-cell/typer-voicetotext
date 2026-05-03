@@ -18,7 +18,11 @@ export const getInstalledWhisperModels = () => invoke<string[]>("get_installed_w
 export const downloadWhisperModel = (model: WhisperModel) =>
   invoke<void>("download_whisper_model", { model });
 
-export const getOllamaModels = () => invoke<string[]>("get_ollama_models");
-export const checkOllamaAvailable = () => invoke<boolean>("check_ollama_available");
-export const pullOllamaModel = (model: string) => invoke<void>("pull_ollama_model", { model });
 export const updateHotkey = (hotkey: string) => invoke<void>("update_hotkey", { hotkey });
+export const updateToggleHotkey = (hotkey: string | null) => invoke<void>("update_toggle_hotkey", { hotkey });
+export const getAutostart = () => invoke<boolean>("get_autostart");
+export const setAutostart = (enabled: boolean) => invoke<void>("set_autostart", { enabled });
+export const getMicrophones = () => invoke<string[]>("get_microphones");
+
+export const checkAccessibility = () => invoke<boolean>("check_accessibility");
+export const openAccessibilitySettings = () => invoke<void>("open_accessibility_settings");

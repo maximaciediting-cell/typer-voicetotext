@@ -7,16 +7,16 @@ mod db;
 mod injection;
 mod keychain;
 mod settings;
+mod smart_format;
 mod state;
 mod transcription;
 
 use state::AppState;
 use tauri::{
-    Emitter, Manager,
+    Manager,
     menu::{Menu, MenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
 };
-use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 
 #[tokio::main]
 async fn main() {
@@ -24,6 +24,7 @@ async fn main() {
     *app_state.settings.lock().unwrap() = settings::load();
 
     tauri::Builder::default()
+        .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, None))
         .plugin(tauri_plugin_store::Builder::new().build())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .manage(app_state)
@@ -39,10 +40,13 @@ async fn main() {
             commands::delete_groq_key,
             commands::get_installed_whisper_models,
             commands::download_whisper_model,
-            commands::get_ollama_models,
-            commands::check_ollama_available,
-            commands::pull_ollama_model,
             commands::update_hotkey,
+            commands::update_toggle_hotkey,
+            commands::get_autostart,
+            commands::set_autostart,
+            commands::get_microphones,
+            commands::check_accessibility,
+            commands::open_accessibility_settings,
         ])
         .setup(|app| {
             #[cfg(target_os = "macos")]
@@ -52,8 +56,12 @@ async fn main() {
             let quit = MenuItem::with_id(app, "quit", "Quit Typr", true, None::<&str>)?;
             let menu = Menu::with_items(app, &[&open, &quit])?;
 
+            let tray_icon = tauri::image::Image::from_path(
+                app.path().resource_dir().unwrap().join("icons/tray.png")
+            ).unwrap_or_else(|_| app.default_window_icon().unwrap().clone());
+
             TrayIconBuilder::new()
-                .icon(app.default_window_icon().unwrap().clone())
+                .icon(tray_icon)
                 .menu(&menu)
                 .tooltip("Typr")
                 .on_menu_event(|app, event| match event.id.as_ref() {
@@ -82,35 +90,10 @@ async fn main() {
                 })
                 .build(app)?;
 
-            register_hotkey(app.handle());
+            commands::re_register_shortcuts(app.handle());
             Ok(())
         })
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }
 
-fn register_hotkey(app: &tauri::AppHandle) {
-    let shortcut = Shortcut::new(
-        Some(Modifiers::CONTROL | Modifiers::SHIFT),
-        Code::Space,
-    );
-
-    let app_clone = app.clone();
-    app.global_shortcut()
-        .on_shortcut(shortcut, move |_app, _shortcut, event| {
-            let overlay = app_clone.get_webview_window("overlay");
-            match event.state {
-                ShortcutState::Pressed => {
-                    if let Some(w) = &overlay {
-                        let _ = w.show();
-                        let _ = w.set_always_on_top(true);
-                    }
-                    let _ = app_clone.emit("hotkey-pressed", ());
-                }
-                ShortcutState::Released => {
-                    let _ = app_clone.emit("hotkey-released", ());
-                }
-            }
-        })
-        .expect("Failed to register global shortcut");
-}

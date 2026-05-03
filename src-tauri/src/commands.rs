@@ -3,12 +3,22 @@ use crate::{
     db::{self, Dictation},
     injection,
     keychain,
-    settings::{self, Settings, WhisperModel},
+    settings::{self, AiProvider, Settings, WhisperModel},
     state::AppState,
     transcription::{groq::GroqTranscriber, local::LocalTranscriber},
 };
 use tauri::{Emitter, Manager, State};
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
+
+fn get_cached_groq_key(state: &AppState) -> Result<String, String> {
+    let cached = state.groq_key.lock().unwrap().clone();
+    if let Some(key) = cached {
+        return Ok(key);
+    }
+    let key = keychain::get_groq_key().ok_or("No Groq API key set")?;
+    *state.groq_key.lock().unwrap() = Some(key.clone());
+    Ok(key)
+}
 
 // ── Recording ────────────────────────────────────────────────────────────────
 
@@ -16,7 +26,19 @@ use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut,
 pub fn start_recording(state: State<AppState>) -> Result<(), String> {
     let focused = injection::get_focused_app();
     *state.focused_app.lock().unwrap() = focused;
-    state.recorder.lock().unwrap().start().map_err(|e| e.to_string())
+    let device_name = state.settings.lock().unwrap().microphone_id.clone();
+    state.recorder.lock().unwrap()
+        .start(device_name.as_deref())
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn get_microphones() -> Vec<String> {
+    use cpal::traits::{DeviceTrait, HostTrait};
+    let host = cpal::default_host();
+    host.input_devices()
+        .map(|devices| devices.filter_map(|d| d.name().ok()).collect())
+        .unwrap_or_default()
 }
 
 #[tauri::command]
@@ -24,9 +46,17 @@ pub async fn stop_and_process(
     state: State<'_, AppState>,
     app: tauri::AppHandle,
 ) -> Result<String, String> {
-    let (samples, duration_ms) = state.recorder.lock().unwrap().stop();
+    // Clone the handle (cheap — just an Arc<SyncSender>) so we can drop
+    // the Mutex lock before the blocking call to the audio thread.
+    let recorder = state.recorder.lock().unwrap().clone();
+    let (samples, duration_ms) = tokio::task::spawn_blocking(move || recorder.stop_blocking())
+        .await
+        .map_err(|e| e.to_string())?;
 
     if samples.len() < 8000 {
+        if let Some(overlay) = app.get_webview_window("overlay") {
+            let _ = overlay.hide();
+        }
         return Ok(String::new());
     }
 
@@ -36,15 +66,27 @@ pub async fn stop_and_process(
         settings::TranscriptionMode::Local => {
             let model_path = settings::data_dir()
                 .join("models")
-                .join(cfg.whisper_model.filename())
-                .to_string_lossy()
-                .to_string();
-            LocalTranscriber::new(model_path)
-                .transcribe(&samples)
-                .map_err(|e| e.to_string())?
+                .join(cfg.whisper_model.filename());
+
+            if !model_path.exists() {
+                return Err(format!(
+                    "Whisper model '{}' not found. Download it in the Models tab.",
+                    cfg.whisper_model.filename()
+                ));
+            }
+
+            let model_path_str = model_path.to_string_lossy().to_string();
+            let samples_owned = samples.clone();
+            tokio::task::spawn_blocking(move || {
+                LocalTranscriber::new(model_path_str)
+                    .transcribe(&samples_owned)
+                    .map_err(|e| e.to_string())
+            })
+            .await
+            .map_err(|e| e.to_string())??
         }
         settings::TranscriptionMode::Cloud => {
-            let key = keychain::get_groq_key().ok_or("No Groq API key set")?;
+            let key = get_cached_groq_key(&state)?;
             GroqTranscriber::new(key)
                 .transcribe(&samples)
                 .await
@@ -53,16 +95,36 @@ pub async fn stop_and_process(
     };
 
     let cleaned_text = if cfg.ai_editing_enabled {
-        match ai_edit::edit(&raw_text, &cfg.ollama_model).await {
-            Ok(t) => t,
-            Err(_) => raw_text.clone(),
+        match cfg.ai_provider {
+            AiProvider::BuiltIn => crate::smart_format::format(&raw_text),
+            AiProvider::Ollama => {
+                let model = cfg.ollama_model.clone();
+                ai_edit::edit_ollama(&raw_text, &model).await.unwrap_or_else(|_| raw_text.clone())
+            }
+            AiProvider::Groq => {
+                match get_cached_groq_key(&state) {
+                    Ok(key) => ai_edit::edit(&raw_text, &key).await.unwrap_or_else(|_| raw_text.clone()),
+                    Err(_) => raw_text.clone(),
+                }
+            }
         }
     } else {
         raw_text.clone()
     };
 
     let focused_app = state.focused_app.lock().unwrap().clone();
+
+    // Hide overlay first so the target app can regain focus before we paste
+    if let Some(overlay) = app.get_webview_window("overlay") {
+        let _ = overlay.hide();
+    }
+    tokio::time::sleep(tokio::time::Duration::from_millis(100)).await;
+
     let inject_result = injection::inject(&cleaned_text, focused_app.as_deref());
+
+    if let Err(e) = inject_result {
+        let _ = app.emit("injection-failed", e.to_string());
+    }
 
     let model_name = cfg.whisper_model.filename().to_string();
     {
@@ -78,11 +140,25 @@ pub async fn stop_and_process(
         .map_err(|e| e.to_string())?;
     }
 
-    if let Err(e) = inject_result {
-        let _ = app.emit("injection-failed", e.to_string());
-    }
-
     Ok(cleaned_text)
+}
+
+// ── Autostart ────────────────────────────────────────────────────────────────
+
+#[tauri::command]
+pub fn get_autostart(app: tauri::AppHandle) -> bool {
+    use tauri_plugin_autostart::ManagerExt;
+    app.autolaunch().is_enabled().unwrap_or(false)
+}
+
+#[tauri::command]
+pub fn set_autostart(enabled: bool, app: tauri::AppHandle) -> Result<(), String> {
+    use tauri_plugin_autostart::ManagerExt;
+    if enabled {
+        app.autolaunch().enable().map_err(|e| e.to_string())
+    } else {
+        app.autolaunch().disable().map_err(|e| e.to_string())
+    }
 }
 
 // ── History ──────────────────────────────────────────────────────────────────
@@ -116,18 +192,26 @@ pub fn update_settings(new: Settings, state: State<AppState>) -> Result<(), Stri
 // ── API Keys ─────────────────────────────────────────────────────────────────
 
 #[tauri::command]
-pub fn set_groq_key(key: String) -> Result<(), String> {
-    keychain::set_groq_key(&key).map_err(|e| e.to_string())
+pub fn set_groq_key(key: String, state: State<AppState>) -> Result<(), String> {
+    keychain::set_groq_key(&key).map_err(|e| e.to_string())?;
+    *state.groq_key.lock().unwrap() = Some(key);
+    Ok(())
 }
 
 #[tauri::command]
-pub fn get_groq_key_exists() -> bool {
-    keychain::get_groq_key().is_some()
+pub fn get_groq_key_exists(state: State<AppState>) -> bool {
+    if state.groq_key.lock().unwrap().is_some() {
+        return true;
+    }
+    let exists = keychain::get_groq_key().is_some();
+    exists
 }
 
 #[tauri::command]
-pub fn delete_groq_key() -> Result<(), String> {
-    keychain::delete_groq_key().map_err(|e| e.to_string())
+pub fn delete_groq_key(state: State<AppState>) -> Result<(), String> {
+    keychain::delete_groq_key().map_err(|e| e.to_string())?;
+    *state.groq_key.lock().unwrap() = None;
+    Ok(())
 }
 
 // ── Models ───────────────────────────────────────────────────────────────────
@@ -181,68 +265,166 @@ pub async fn download_whisper_model(
     Ok(())
 }
 
+// ── Accessibility ─────────────────────────────────────────────────────────────
+
 #[tauri::command]
-pub async fn get_ollama_models() -> Result<Vec<String>, String> {
-    #[derive(serde::Deserialize)]
-    struct OllamaModel { name: String }
-    #[derive(serde::Deserialize)]
-    struct OllamaTagsResponse { models: Vec<OllamaModel> }
-
-    let response = reqwest::Client::new()
-        .get("http://localhost:11434/api/tags")
-        .send()
-        .await
-        .map_err(|_| "Ollama is not running".to_string())?
-        .json::<OllamaTagsResponse>()
-        .await
-        .map_err(|e| e.to_string())?;
-
-    Ok(response.models.into_iter().map(|m| m.name).collect())
+pub fn check_accessibility() -> bool {
+    injection::is_accessibility_trusted()
 }
 
 #[tauri::command]
-pub async fn check_ollama_available() -> bool {
-    ai_edit::is_available().await
-}
-
-// ── Ollama pull ───────────────────────────────────────────────────────────────
-
-#[tauri::command]
-pub async fn pull_ollama_model(model: String, app: tauri::AppHandle) -> Result<(), String> {
-    let client = reqwest::Client::new();
-    let mut response = client
-        .post("http://localhost:11434/api/pull")
-        .json(&serde_json::json!({ "name": model, "stream": true }))
-        .send()
-        .await
-        .map_err(|_| "Ollama is not running".to_string())?;
-
-    let mut buf = String::new();
-    while let Some(chunk) = response.chunk().await.map_err(|e| e.to_string())? {
-        buf.push_str(&String::from_utf8_lossy(&chunk));
-        // process complete lines
-        while let Some(pos) = buf.find('\n') {
-            let line = buf[..pos].trim().to_string();
-            buf = buf[pos + 1..].to_string();
-            if line.is_empty() { continue; }
-            if let Ok(val) = serde_json::from_str::<serde_json::Value>(&line) {
-                let status = val["status"].as_str().unwrap_or("").to_string();
-                let completed = val["completed"].as_u64().unwrap_or(0);
-                let total = val["total"].as_u64().unwrap_or(0);
-                let pct = if total > 0 { completed * 100 / total } else { 0 };
-                let _ = app.emit("ollama-pull-progress", serde_json::json!({
-                    "model": model,
-                    "status": status,
-                    "percent": pct,
-                }));
-            }
-        }
-    }
-    let _ = app.emit("ollama-pull-done", &model);
-    Ok(())
+pub fn open_accessibility_settings() {
+    injection::open_accessibility_settings();
 }
 
 // ── Hotkey update ─────────────────────────────────────────────────────────────
+
+/// Shared hotkey event handler — used by both register_hotkey and update_hotkey.
+pub fn handle_hotkey_event(
+    app: &tauri::AppHandle,
+    overlay: &Option<tauri::WebviewWindow>,
+    event_state: ShortcutState,
+) {
+    use std::time::Instant;
+
+    match event_state {
+        ShortcutState::Pressed => {
+            let toggle_rec = *app.state::<AppState>().toggle_recording.lock().unwrap();
+            let hold_rec   = *app.state::<AppState>().hold_recording.lock().unwrap();
+
+            if toggle_rec {
+                // Currently recording in toggle mode — stop
+                *app.state::<AppState>().toggle_recording.lock().unwrap() = false;
+                let _ = app.emit("hotkey-released", ());
+                return;
+            }
+
+            if hold_rec {
+                // Key repeat while holding — ignore
+                return;
+            }
+
+            // Not recording: check double-press to decide toggle vs hold
+            let now = Instant::now();
+            let is_double = {
+                let s = app.state::<AppState>();
+                let mut last = s.last_hotkey_press.lock().unwrap();
+                let double = last.map_or(false, |t| t.elapsed().as_millis() < 400);
+                *last = Some(now);
+                double
+            };
+
+            if is_double {
+                start_toggle_recording(app, overlay);
+            } else {
+                let focused = injection::get_focused_app();
+                *app.state::<AppState>().focused_app.lock().unwrap() = focused;
+                *app.state::<AppState>().hold_recording.lock().unwrap() = true;
+                if let Some(w) = overlay {
+                    position_overlay(app, w);
+                    let _ = w.set_always_on_top(true);
+                    let _ = w.show();
+                }
+                let _ = app.emit("hotkey-pressed", ());
+            }
+        }
+        ShortcutState::Released => {
+            let hold_rec = *app.state::<AppState>().hold_recording.lock().unwrap();
+            if hold_rec {
+                *app.state::<AppState>().hold_recording.lock().unwrap() = false;
+                let _ = app.emit("hotkey-released", ());
+            }
+            // If toggle mode: ignore release
+        }
+    }
+}
+
+pub fn parse_shortcut_pub(s: &str) -> Option<Shortcut> {
+    parse_shortcut(s)
+}
+
+pub fn position_overlay(app: &tauri::AppHandle, w: &tauri::WebviewWindow) {
+    let monitors = match app.available_monitors() {
+        Ok(m) if !m.is_empty() => m,
+        _ => return,
+    };
+
+    // Use app-level cursor position (reliable even when window is hidden)
+    let cursor = app.cursor_position().ok();
+    let idx = cursor
+        .and_then(|pos| {
+            monitors.iter().position(|m| {
+                let mp = m.position();
+                let ms = m.size();
+                pos.x >= mp.x as f64
+                    && pos.x < mp.x as f64 + ms.width as f64
+                    && pos.y >= mp.y as f64
+                    && pos.y < mp.y as f64 + ms.height as f64
+            })
+        })
+        .unwrap_or(0);
+
+    let monitor = &monitors[idx];
+    let size = monitor.size();
+    let pos = monitor.position();
+    let scale = monitor.scale_factor();
+    let win_w = (80.0 * scale) as u32;
+    let win_h = (32.0 * scale) as u32;
+    let margin = (28.0 * scale) as i32;
+    let x = pos.x + (size.width as i32 - win_w as i32) / 2;
+    let y = pos.y + size.height as i32 - win_h as i32 - margin;
+    let _ = w.set_position(tauri::PhysicalPosition::new(x, y));
+}
+
+fn start_toggle_recording(app: &tauri::AppHandle, overlay: &Option<tauri::WebviewWindow>) {
+    let focused = injection::get_focused_app();
+    *app.state::<AppState>().focused_app.lock().unwrap() = focused;
+    *app.state::<AppState>().toggle_recording.lock().unwrap() = true;
+    if let Some(w) = overlay {
+        position_overlay(app, w);
+        let _ = w.set_always_on_top(true);
+        let _ = w.show();
+    }
+    let _ = app.emit("hotkey-pressed", ());
+}
+
+pub fn handle_toggle_hotkey_event(app: &tauri::AppHandle, overlay: &Option<tauri::WebviewWindow>) {
+    // Ignore if currently in hold mode
+    if *app.state::<AppState>().hold_recording.lock().unwrap() { return; }
+
+    let toggle_rec = *app.state::<AppState>().toggle_recording.lock().unwrap();
+    if toggle_rec {
+        *app.state::<AppState>().toggle_recording.lock().unwrap() = false;
+        let _ = app.emit("hotkey-released", ());
+    } else {
+        start_toggle_recording(app, overlay);
+    }
+}
+
+pub fn re_register_shortcuts(app: &tauri::AppHandle) {
+    let cfg = app.state::<AppState>().settings.lock().unwrap().clone();
+    let _ = app.global_shortcut().unregister_all();
+
+    let main = parse_shortcut(&cfg.hotkey)
+        .unwrap_or_else(|| Shortcut::new(Some(Modifiers::CONTROL | Modifiers::SHIFT), Code::Space));
+    let app1 = app.clone();
+    let _ = app.global_shortcut().on_shortcut(main, move |_app, _shortcut, event| {
+        let overlay = app1.get_webview_window("overlay");
+        handle_hotkey_event(&app1, &overlay, event.state);
+    });
+
+    if let Some(ref toggle_str) = cfg.toggle_hotkey {
+        if let Some(toggle) = parse_shortcut(toggle_str) {
+            let app2 = app.clone();
+            let _ = app.global_shortcut().on_shortcut(toggle, move |_app, _shortcut, event| {
+                if event.state == ShortcutState::Pressed {
+                    let overlay = app2.get_webview_window("overlay");
+                    handle_toggle_hotkey_event(&app2, &overlay);
+                }
+            });
+        }
+    }
+}
 
 fn parse_shortcut(s: &str) -> Option<Shortcut> {
     let lower = s.to_lowercase();
@@ -286,31 +468,26 @@ fn parse_shortcut(s: &str) -> Option<Shortcut> {
 
 #[tauri::command]
 pub fn update_hotkey(hotkey: String, app: tauri::AppHandle, state: State<AppState>) -> Result<(), String> {
-    let shortcut = parse_shortcut(&hotkey)
-        .ok_or_else(|| format!("Invalid hotkey: {hotkey}"))?;
+    parse_shortcut(&hotkey).ok_or_else(|| format!("Invalid hotkey: {hotkey}"))?;
+    {
+        let mut cfg = state.settings.lock().unwrap();
+        cfg.hotkey = hotkey;
+        settings::save(&cfg).map_err(|e| e.to_string())?;
+    }
+    re_register_shortcuts(&app);
+    Ok(())
+}
 
-    app.global_shortcut().unregister_all().map_err(|e| e.to_string())?;
-
-    let app_clone = app.clone();
-    app.global_shortcut()
-        .on_shortcut(shortcut, move |_app, _shortcut, event| {
-            let overlay = app_clone.get_webview_window("overlay");
-            match event.state {
-                ShortcutState::Pressed => {
-                    if let Some(w) = &overlay {
-                        let _ = w.show();
-                        let _ = w.set_always_on_top(true);
-                    }
-                    let _ = app_clone.emit("hotkey-pressed", ());
-                }
-                ShortcutState::Released => {
-                    let _ = app_clone.emit("hotkey-released", ());
-                }
-            }
-        })
-        .map_err(|e| e.to_string())?;
-
-    let mut cfg = state.settings.lock().unwrap();
-    cfg.hotkey = hotkey;
-    settings::save(&cfg).map_err(|e| e.to_string())
+#[tauri::command]
+pub fn update_toggle_hotkey(hotkey: Option<String>, app: tauri::AppHandle, state: State<AppState>) -> Result<(), String> {
+    if let Some(ref h) = hotkey {
+        parse_shortcut(h).ok_or_else(|| format!("Invalid hotkey: {h}"))?;
+    }
+    {
+        let mut cfg = state.settings.lock().unwrap();
+        cfg.toggle_hotkey = hotkey;
+        settings::save(&cfg).map_err(|e| e.to_string())?;
+    }
+    re_register_shortcuts(&app);
+    Ok(())
 }

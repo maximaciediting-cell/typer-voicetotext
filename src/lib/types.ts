@@ -1,12 +1,16 @@
 export type TranscriptionMode = "local" | "cloud";
+export type AiProvider = "groq" | "ollama" | "builtin";
 export type WhisperModel = "tiny" | "base" | "small" | "medium" | "large";
 
 export interface Settings {
   hotkey: string;
   transcription_mode: TranscriptionMode;
   whisper_model: WhisperModel;
-  ollama_model: string;
   ai_editing_enabled: boolean;
+  microphone_id: string | null;
+  ai_provider: AiProvider;
+  ollama_model: string;
+  toggle_hotkey: string | null;
 }
 
 export interface Dictation {

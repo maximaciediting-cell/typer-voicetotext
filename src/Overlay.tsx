@@ -5,23 +5,41 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 
 type OverlayState = "idle" | "recording" | "processing";
 
+function playTone(freq: number, freq2: number, duration: number) {
+  const ctx = new AudioContext();
+  const osc = ctx.createOscillator();
+  const gain = ctx.createGain();
+  osc.connect(gain);
+  gain.connect(ctx.destination);
+  osc.type = "sine";
+  osc.frequency.setValueAtTime(freq, ctx.currentTime);
+  osc.frequency.linearRampToValueAtTime(freq2, ctx.currentTime + duration);
+  gain.gain.setValueAtTime(0.18, ctx.currentTime);
+  gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + duration);
+  osc.start(ctx.currentTime);
+  osc.stop(ctx.currentTime + duration);
+}
+
 export default function Overlay() {
   const [state, setState] = useState<OverlayState>("idle");
-  const [elapsed, setElapsed] = useState(0);
 
   useEffect(() => {
     const unlistenPressed = listen("hotkey-pressed", async () => {
+      playTone(440, 660, 0.12);
       setState("recording");
-      setElapsed(0);
       await invoke("start_recording");
     });
 
     const unlistenReleased = listen("hotkey-released", async () => {
+      playTone(660, 330, 0.15);
       setState("processing");
-      await invoke("stop_and_process");
       const win = await getCurrentWindow();
-      await win.hide();
-      setState("idle");
+      try {
+        await invoke("stop_and_process");
+      } finally {
+        setState("idle");
+        await win.hide();
+      }
     });
 
     return () => {
@@ -30,69 +48,65 @@ export default function Overlay() {
     };
   }, []);
 
-  useEffect(() => {
-    if (state !== "recording") return;
-    const interval = setInterval(() => setElapsed((e) => e + 1), 1000);
-    return () => clearInterval(interval);
-  }, [state]);
-
-  const formatTime = (s: number) =>
-    `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+  const borderColor =
+    state === "recording" ? "rgba(255,70,70,0.4)" : "rgba(255,255,255,0.1)";
 
   return (
     <div style={{
-      display: "flex", alignItems: "center", gap: 12,
-      background: "rgba(20,20,20,0.92)", borderRadius: 36,
-      padding: "14px 24px", backdropFilter: "blur(12px)",
-      color: "#fff", fontFamily: "system-ui", fontSize: 14, fontWeight: 500,
-      boxShadow: "0 4px 32px rgba(0,0,0,0.4)",
-      userSelect: "none", height: "100vh", boxSizing: "border-box",
+      display: "flex", alignItems: "center", justifyContent: "center",
+      background: "rgba(16,16,20,0.9)", borderRadius: 9999,
+      backdropFilter: "blur(16px)", overflow: "hidden",
+      border: `1px solid ${borderColor}`,
+      transition: "border-color 0.15s ease",
+      userSelect: "none", width: "100vw", height: "100vh", boxSizing: "border-box",
     }}>
-      {state === "recording" && (
-        <>
-          <Waveform />
-          <span style={{ color: "#ff4444", minWidth: 40 }}>{formatTime(elapsed)}</span>
-          <span style={{ color: "rgba(255,255,255,0.6)", fontSize: 12 }}>Recording…</span>
-        </>
-      )}
-      {state === "processing" && (
-        <>
-          <Spinner />
-          <span style={{ color: "rgba(255,255,255,0.8)" }}>Processing…</span>
-        </>
-      )}
+      {state === "recording" && <Waveform />}
+      {state === "processing" && <Dots />}
     </div>
   );
 }
 
 function Waveform() {
+  const heights = [6, 10, 14, 12, 8, 13, 7];
+  const delays =  [0, 0.08, 0.16, 0.12, 0.04, 0.2, 0.1];
   return (
-    <div style={{ display: "flex", gap: 3, alignItems: "center", height: 20 }}>
-      {[1, 2, 3, 4, 5].map((i) => (
+    <div style={{ display: "flex", gap: 2, alignItems: "center", height: 18 }}>
+      {heights.map((h, i) => (
         <div key={i} style={{
-          width: 3, borderRadius: 2, background: "#ff4444",
-          animation: `wave ${0.4 + i * 0.1}s ease-in-out infinite alternate`,
-          height: `${8 + i * 3}px`,
+          width: 2.5, borderRadius: 2,
+          background: "linear-gradient(to top, #ff3b3b, #ff8c42)",
+          height: `${h}px`,
+          animation: `wave ${0.4 + i * 0.06}s ease-in-out infinite alternate`,
+          animationDelay: `${delays[i]}s`,
         }} />
       ))}
       <style>{`
         @keyframes wave {
-          from { transform: scaleY(0.4); }
-          to   { transform: scaleY(1.2); }
+          from { transform: scaleY(0.25); }
+          to   { transform: scaleY(1); }
         }
       `}</style>
     </div>
   );
 }
 
-function Spinner() {
+function Dots() {
   return (
-    <div style={{
-      width: 16, height: 16, border: "2px solid rgba(255,255,255,0.2)",
-      borderTopColor: "#fff", borderRadius: "50%",
-      animation: "spin 0.8s linear infinite",
-    }}>
-      <style>{`@keyframes spin { to { transform: rotate(360deg); } }`}</style>
+    <div style={{ display: "flex", gap: 5, alignItems: "center" }}>
+      {[0, 1, 2].map((i) => (
+        <div key={i} style={{
+          width: 5, height: 5, borderRadius: "50%",
+          background: "rgba(255,255,255,0.85)",
+          animation: "bounce 0.9s ease-in-out infinite",
+          animationDelay: `${i * 0.2}s`,
+        }} />
+      ))}
+      <style>{`
+        @keyframes bounce {
+          0%, 80%, 100% { transform: scale(0.5); opacity: 0.35; }
+          40% { transform: scale(1); opacity: 1; }
+        }
+      `}</style>
     </div>
   );
 }

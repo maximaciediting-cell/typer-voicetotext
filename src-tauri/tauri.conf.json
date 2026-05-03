@@ -23,23 +23,17 @@
       {
         "label": "overlay",
         "title": "",
-        "width": 280,
-        "height": 72,
+        "width": 80,
+        "height": 32,
         "transparent": true,
         "decorations": false,
         "alwaysOnTop": true,
         "visible": false,
-        "center": true,
         "skipTaskbar": true,
         "resizable": false,
         "shadow": false
       }
     ],
-    "trayIcon": {
-      "id": "main",
-      "iconPath": "icons/tray.png",
-      "tooltip": "Typr"
-    },
     "macOSPrivateApi": true
   },
   "bundle": {
@@ -51,6 +45,9 @@
       "icons/128x128@2x.png",
       "icons/icon.icns",
       "icons/icon.ico"
-    ]
+    ],
+    "macOS": {
+      "infoPlist": "Info.plist"
+    }
   }
 }

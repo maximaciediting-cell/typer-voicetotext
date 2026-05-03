@@ -7,6 +7,16 @@ pub enum TranscriptionMode { Local, Cloud }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "lowercase")]
+pub enum AiProvider { Groq, Ollama, BuiltIn }
+
+impl Default for AiProvider {
+    fn default() -> Self { AiProvider::BuiltIn }
+}
+
+fn default_ollama_model() -> String { "llama3.2:3b".to_string() }
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
 pub enum WhisperModel { Tiny, Base, Small, Medium, Large }
 
 impl WhisperModel {
@@ -43,8 +53,15 @@ pub struct Settings {
     pub hotkey: String,
     pub transcription_mode: TranscriptionMode,
     pub whisper_model: WhisperModel,
-    pub ollama_model: String,
     pub ai_editing_enabled: bool,
+    #[serde(default)]
+    pub microphone_id: Option<String>,
+    #[serde(default)]
+    pub ai_provider: AiProvider,
+    #[serde(default = "default_ollama_model")]
+    pub ollama_model: String,
+    #[serde(default)]
+    pub toggle_hotkey: Option<String>,
 }
 
 impl Default for Settings {
@@ -53,8 +70,11 @@ impl Default for Settings {
             hotkey: "ctrl+shift+space".to_string(),
             transcription_mode: TranscriptionMode::Local,
             whisper_model: WhisperModel::Base,
-            ollama_model: "llama3.2".to_string(),
             ai_editing_enabled: true,
+            microphone_id: None,
+            ai_provider: AiProvider::BuiltIn,
+            ollama_model: "llama3.2:3b".to_string(),
+            toggle_hotkey: None,
         }
     }
 }

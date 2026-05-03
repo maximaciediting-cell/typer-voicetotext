@@ -1,10 +1,11 @@
 import { useEffect, useState } from "react";
 import { deleteGroqKey, getGroqKeyExists, setGroqKey } from "../lib/invoke";
+import { PageTitle, Section, Row, SmallButton } from "./ui";
 
 export default function ApiKeysTab() {
-  const [hasKey, setHasKey]   = useState(false);
-  const [input, setInput]     = useState("");
-  const [status, setStatus]   = useState("");
+  const [hasKey, setHasKey] = useState(false);
+  const [input, setInput]   = useState("");
+  const [saved, setSaved]   = useState(false);
 
   useEffect(() => { getGroqKeyExists().then(setHasKey); }, []);
 
@@ -13,56 +14,53 @@ export default function ApiKeysTab() {
     await setGroqKey(input.trim());
     setHasKey(true);
     setInput("");
-    setStatus("API key saved to macOS Keychain.");
+    setSaved(true);
+    setTimeout(() => setSaved(false), 2500);
   };
 
   const handleDelete = async () => {
     await deleteGroqKey();
     setHasKey(false);
-    setStatus("API key removed.");
   };
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 24, maxWidth: 480 }}>
-      <h2 style={{ marginTop: 0 }}>API Keys</h2>
+    <div style={{ maxWidth: 500 }}>
+      <PageTitle>API Keys</PageTitle>
 
-      <div>
-        <div style={{ fontWeight: 600, marginBottom: 8 }}>Groq API Key</div>
-        <div style={{ fontSize: 13, color: "#666", marginBottom: 12 }}>
-          Required for Cloud transcription mode. Get a free key at{" "}
-          <strong>console.groq.com</strong>. Stored securely in macOS Keychain.
-        </div>
-        {hasKey ? (
-          <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
-            <span style={{ color: "#22a06b", fontWeight: 600 }}>✓ Key saved</span>
-            <button
-              onClick={handleDelete}
-              style={{ ...btnStyle, background: "#fee2e2", color: "#cc0000", border: "none" }}
-            >
-              Remove
-            </button>
-          </div>
-        ) : (
-          <div style={{ display: "flex", gap: 8 }}>
-            <input
-              type="password"
-              value={input}
-              onChange={(e) => setInput(e.target.value)}
-              onKeyDown={(e) => e.key === "Enter" && handleSave()}
-              placeholder="gsk_..."
-              style={{ flex: 1, padding: "8px 12px", borderRadius: 6, border: "1px solid #ddd", fontSize: 14 }}
-            />
-            <button onClick={handleSave} style={btnStyle}>Save</button>
-          </div>
-        )}
-        {status && <p style={{ fontSize: 12, color: "#555", marginTop: 8 }}>{status}</p>}
-      </div>
+      <Section title="Groq">
+        <Row
+          label="API Key"
+          hint="Required for Cloud transcription. Get a free key at console.groq.com"
+          last
+        >
+          {hasKey ? (
+            <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+              <span style={{ fontSize: 12, color: "#34c759", fontWeight: 500 }}>
+                {saved ? "Saved ✓" : "✓ Active"}
+              </span>
+              <SmallButton onClick={handleDelete} variant="destructive">Remove</SmallButton>
+            </div>
+          ) : (
+            <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+              <input
+                type="password"
+                value={input}
+                onChange={(e) => setInput(e.target.value)}
+                onKeyDown={(e) => e.key === "Enter" && handleSave()}
+                placeholder="gsk_..."
+                style={{
+                  padding: "4px 10px", borderRadius: 6,
+                  border: "1px solid rgba(0,0,0,0.14)",
+                  background: "#f2f2f7", fontSize: 12,
+                  fontFamily: "inherit", color: "#1d1d1f",
+                  outline: "none", width: 164,
+                }}
+              />
+              <SmallButton onClick={handleSave}>Save</SmallButton>
+            </div>
+          )}
+        </Row>
+      </Section>
     </div>
   );
 }
-
-const btnStyle: React.CSSProperties = {
-  padding: "8px 16px", borderRadius: 6, border: "none",
-  background: "#4f46e5", color: "#fff", fontWeight: 600,
-  cursor: "pointer", fontSize: 14,
-};
